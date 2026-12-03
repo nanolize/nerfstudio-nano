@@ -1,39 +1,17 @@
-# Copyright 2022 the Regents of the University of California, Nerfstudio Team and contributors. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""
-Script for exporting NeRF into other formats.
-"""
-
 from __future__ import annotations
-
 import json
-import os
 import sys
 import typing
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
-from typing import List, Optional, Tuple, Union, cast
-
+from typing import List, Optional, Tuple, Union
 import numpy as np
 import open3d as o3d
 import torch
 import tyro
 from typing_extensions import Annotated, Literal
-
 from nerfstudio.cameras.rays import RayBundle
 from nerfstudio.data.datamanagers.base_datamanager import VanillaDataManager
 from nerfstudio.data.datamanagers.parallel_datamanager import ParallelDataManager
@@ -41,7 +19,6 @@ from nerfstudio.data.scene_box import OrientedBox
 from nerfstudio.exporter import texture_utils, tsdf_utils
 from nerfstudio.exporter.exporter_utils import collect_camera_poses, generate_point_cloud, get_mesh_from_filename
 from nerfstudio.exporter.marching_cubes import generate_mesh_with_multires_marching_cubes
-from nerfstudio.fields.sdf_field import SDFField  # noqa
 from nerfstudio.models.splatfacto import SplatfactoModel
 from nerfstudio.pipelines.base_pipeline import Pipeline, VanillaPipeline
 from nerfstudio.utils.eval_utils import eval_setup
@@ -50,627 +27,294 @@ from nerfstudio.utils.rich_utils import CONSOLE
 
 @dataclass
 class Exporter:
-    """Export the mesh from a YML config to a folder."""
-
     load_config: Path
-    """Path to the config YAML file."""
     output_dir: Path
-    """Path to the output directory."""
+
+    def _pipeline(self, **kwargs):
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        return eval_setup(self.load_config, **kwargs)[1]
 
 
 def validate_pipeline(normal_method: str, normal_output_name: str, pipeline: Pipeline) -> None:
-    """Check that the pipeline is valid for this exporter.
+    if normal_method != 'model_output':
+        return
+    CONSOLE.print('Checking that the pipeline has a normal output.')
+    origins = torch.zeros(1, 3, device=pipeline.device)
+    directions = torch.ones_like(origins)
+    rays = RayBundle(origins=origins, directions=directions, pixel_area=torch.ones_like(origins[:, :1]), camera_indices=torch.zeros_like(origins[:, :1]), metadata={'directions_norm': torch.linalg.vector_norm(directions, dim=-1, keepdim=True)})
+    outputs = pipeline.model(rays)
+    if normal_output_name not in outputs:
+        messages = [f"[bold yellow]Warning: Normal output '{normal_output_name}' not found in pipeline outputs.", f'Available outputs: {list(outputs.keys())}', '[bold yellow]Warning: Please train a model with normals (e.g., nerfacto with predicted normals turned on).', '[bold yellow]Warning: Or change --normal-method', '[bold yellow]Exiting early.']
+        for message in messages:
+            CONSOLE.print(message)
+        sys.exit(1)
 
-    Args:
-        normal_method: Method to estimate normals with. Either "open3d" or "model_output".
-        normal_output_name: Name of the normal output.
-        pipeline: Pipeline to evaluate with.
-    """
-    if normal_method == "model_output":
-        CONSOLE.print("Checking that the pipeline has a normal output.")
-        origins = torch.zeros((1, 3), device=pipeline.device)
-        directions = torch.ones_like(origins)
-        pixel_area = torch.ones_like(origins[..., :1])
-        camera_indices = torch.zeros_like(origins[..., :1])
-        metadata = {"directions_norm": torch.linalg.vector_norm(directions, dim=-1, keepdim=True)}
-        ray_bundle = RayBundle(
-            origins=origins,
-            directions=directions,
-            pixel_area=pixel_area,
-            camera_indices=camera_indices,
-            metadata=metadata,
-        )
-        outputs = pipeline.model(ray_bundle)
-        if normal_output_name not in outputs:
-            CONSOLE.print(f"[bold yellow]Warning: Normal output '{normal_output_name}' not found in pipeline outputs.")
-            CONSOLE.print(f"Available outputs: {list(outputs.keys())}")
-            CONSOLE.print(
-                "[bold yellow]Warning: Please train a model with normals "
-                "(e.g., nerfacto with predicted normals turned on)."
-            )
-            CONSOLE.print("[bold yellow]Warning: Or change --normal-method")
-            CONSOLE.print("[bold yellow]Exiting early.")
-            sys.exit(1)
+
+def _crop(config):
+    values = config.obb_center, config.obb_rotation, config.obb_scale
+    return OrientedBox.from_params(*values) if all(value is not None for value in values) else None
+
+
+def _point_cloud(config, pipeline):
+    validate_pipeline(config.normal_method, config.normal_output_name, pipeline)
+    manager = pipeline.datamanager
+    assert isinstance(manager, (VanillaDataManager, ParallelDataManager))
+    if isinstance(manager, VanillaDataManager):
+        assert manager.train_pixel_sampler is not None
+        manager.train_pixel_sampler.num_rays_per_batch = config.num_rays_per_batch
+    return generate_point_cloud(pipeline=pipeline, num_points=config.num_points, remove_outliers=config.remove_outliers, reorient_normals=config.reorient_normals, estimate_normals=config.normal_method == 'open3d', rgb_output_name=config.rgb_output_name, depth_output_name=config.depth_output_name, normal_output_name=config.normal_output_name if config.normal_method == 'model_output' else None, crop_obb=_crop(config), std_ratio=config.std_ratio)
+
+
+def _texture(config, pipeline, filename, message='Texturing mesh with NeRF'):
+    mesh = get_mesh_from_filename(str(filename), target_num_faces=config.target_num_faces)
+    CONSOLE.print(message)
+    texture_utils.export_textured_mesh(mesh, pipeline, config.output_dir, px_per_uv_triangle=config.px_per_uv_triangle if config.unwrap_method == 'custom' else None, unwrap_method=config.unwrap_method, num_pixels_per_side=config.num_pixels_per_side)
+
+
+def _done(message):
+    print('\033[A\033[A')
+    CONSOLE.print('[bold green]:white_check_mark: ' + message)
 
 
 @dataclass
 class ExportPointCloud(Exporter):
-    """Export NeRF as a point cloud."""
-
     num_points: int = 1000000
-    """Number of points to generate. May result in less if outlier removal is used."""
     remove_outliers: bool = True
-    """Remove outliers from the point cloud."""
     reorient_normals: bool = True
-    """Reorient point cloud normals based on view direction."""
-    normal_method: Literal["open3d", "model_output"] = "model_output"
-    """Method to estimate normals with."""
-    normal_output_name: str = "normals"
-    """Name of the normal output."""
-    depth_output_name: str = "depth"
-    """Name of the depth output."""
-    rgb_output_name: str = "rgb"
-    """Name of the RGB output."""
-
+    normal_method: Literal['open3d', 'model_output'] = 'model_output'
+    normal_output_name: str = 'normals'
+    depth_output_name: str = 'depth'
+    rgb_output_name: str = 'rgb'
     obb_center: Optional[Tuple[float, float, float]] = None
-    """Center of the oriented bounding box."""
     obb_rotation: Optional[Tuple[float, float, float]] = None
-    """Rotation of the oriented bounding box. Expressed as RPY Euler angles in radians"""
     obb_scale: Optional[Tuple[float, float, float]] = None
-    """Scale of the oriented bounding box along each axis."""
     num_rays_per_batch: int = 32768
-    """Number of rays to evaluate per batch. Decrease if you run out of memory."""
     std_ratio: float = 10.0
-    """Threshold based on STD of the average distances across the point cloud to remove outliers."""
     save_world_frame: bool = False
-    """If set, saves the point cloud in the same frame as the original dataset. Otherwise, uses the
-    scaled and reoriented coordinate space expected by the NeRF models."""
 
     def main(self) -> None:
-        """Export point cloud."""
-
-        if not self.output_dir.exists():
-            self.output_dir.mkdir(parents=True)
-
-        _, pipeline, _, _ = eval_setup(self.load_config)
-
-        validate_pipeline(self.normal_method, self.normal_output_name, pipeline)
-
-        # Increase the batchsize to speed up the evaluation.
-        assert isinstance(
-            pipeline.datamanager,
-            (VanillaDataManager, ParallelDataManager),
-        )
-        if isinstance(pipeline.datamanager, VanillaDataManager):
-            assert pipeline.datamanager.train_pixel_sampler is not None
-            pipeline.datamanager.train_pixel_sampler.num_rays_per_batch = self.num_rays_per_batch
-
-        # Whether the normals should be estimated based on the point cloud.
-        estimate_normals = self.normal_method == "open3d"
-        crop_obb = None
-        if self.obb_center is not None and self.obb_rotation is not None and self.obb_scale is not None:
-            crop_obb = OrientedBox.from_params(self.obb_center, self.obb_rotation, self.obb_scale)
-        pcd = generate_point_cloud(
-            pipeline=pipeline,
-            num_points=self.num_points,
-            remove_outliers=self.remove_outliers,
-            reorient_normals=self.reorient_normals,
-            estimate_normals=estimate_normals,
-            rgb_output_name=self.rgb_output_name,
-            depth_output_name=self.depth_output_name,
-            normal_output_name=self.normal_output_name if self.normal_method == "model_output" else None,
-            crop_obb=crop_obb,
-            std_ratio=self.std_ratio,
-        )
+        pipeline = self._pipeline()
+        cloud = _point_cloud(self, pipeline)
         if self.save_world_frame:
-            # apply the inverse dataparser transform to the point cloud
-            points = np.asarray(pcd.points)
-            poses = np.eye(4, dtype=np.float32)[None, ...].repeat(points.shape[0], axis=0)[:, :3, :]
+            points = np.asarray(cloud.points)
+            poses = np.tile(np.eye(4, dtype=np.float32)[None, :3], (len(points), 1, 1))
             poses[:, :3, 3] = points
-            poses = pipeline.datamanager.train_dataparser_outputs.transform_poses_to_original_space(
-                torch.from_numpy(poses)
-            )
-            points = poses[:, :3, 3].numpy()
-            pcd.points = o3d.utility.Vector3dVector(points)
-
+            original = pipeline.datamanager.train_dataparser_outputs.transform_poses_to_original_space(torch.from_numpy(poses))
+            cloud.points = o3d.utility.Vector3dVector(original[:, :3, 3].numpy())
         torch.cuda.empty_cache()
-
-        CONSOLE.print(f"[bold green]:white_check_mark: Generated {pcd}")
-        CONSOLE.print("Saving Point Cloud...")
-        tpcd = o3d.t.geometry.PointCloud.from_legacy(pcd)
-        # The legacy PLY writer converts colors to UInt8,
-        # let us do the same to save space.
-        tpcd.point.colors = (tpcd.point.colors * 255).to(o3d.core.Dtype.UInt8)  # type: ignore
-        o3d.t.io.write_point_cloud(str(self.output_dir / "point_cloud.ply"), tpcd)
-        print("\033[A\033[A")
-        CONSOLE.print("[bold green]:white_check_mark: Saving Point Cloud")
+        CONSOLE.print(f'[bold green]:white_check_mark: Generated {cloud}')
+        CONSOLE.print('Saving Point Cloud...')
+        tensor_cloud = o3d.t.geometry.PointCloud.from_legacy(cloud)
+        tensor_cloud.point.colors = (tensor_cloud.point.colors * 255).to(o3d.core.Dtype.UInt8)
+        o3d.t.io.write_point_cloud(str(self.output_dir / 'point_cloud.ply'), tensor_cloud)
+        _done('Saving Point Cloud')
 
 
 @dataclass
 class ExportTSDFMesh(Exporter):
-    """
-    Export a mesh using TSDF processing.
-    """
-
     downscale_factor: int = 2
-    """Downscale the images starting from the resolution used for training."""
-    depth_output_name: str = "depth"
-    """Name of the depth output."""
-    rgb_output_name: str = "rgb"
-    """Name of the RGB output."""
+    depth_output_name: str = 'depth'
+    rgb_output_name: str = 'rgb'
     resolution: Union[int, List[int]] = field(default_factory=lambda: [128, 128, 128])
-    """Resolution of the TSDF volume or [x, y, z] resolutions individually."""
     batch_size: int = 10
-    """How many depth images to integrate per batch."""
     use_bounding_box: bool = True
-    """Whether to use a bounding box for the TSDF volume."""
     bounding_box_min: Tuple[float, float, float] = (-1, -1, -1)
-    """Minimum of the bounding box, used if use_bounding_box is True."""
     bounding_box_max: Tuple[float, float, float] = (1, 1, 1)
-    """Minimum of the bounding box, used if use_bounding_box is True."""
-    texture_method: Literal["tsdf", "nerf"] = "nerf"
-    """Method to texture the mesh with. Either 'tsdf' or 'nerf'."""
+    texture_method: Literal['tsdf', 'nerf'] = 'nerf'
     px_per_uv_triangle: int = 4
-    """Number of pixels per UV triangle."""
-    unwrap_method: Literal["xatlas", "custom"] = "xatlas"
-    """The method to use for unwrapping the mesh."""
+    unwrap_method: Literal['xatlas', 'custom'] = 'xatlas'
     num_pixels_per_side: int = 2048
-    """If using xatlas for unwrapping, the pixels per side of the texture image."""
     target_num_faces: Optional[int] = 50000
-    """Target number of faces for the mesh to texture."""
     refine_mesh_using_initial_aabb_estimate: bool = False
-    """Refine the mesh using the initial AABB estimate."""
     refinement_epsilon: float = 1e-2
-    """Refinement epsilon for the mesh. This is the distance in meters that the refined AABB/OBB will be expanded by
-    in each direction."""
 
     def main(self) -> None:
-        """Export mesh"""
-
-        if not self.output_dir.exists():
-            self.output_dir.mkdir(parents=True)
-
-        _, pipeline, _, _ = eval_setup(self.load_config)
-
-        tsdf_utils.export_tsdf_mesh(
-            pipeline,
-            self.output_dir,
-            self.downscale_factor,
-            self.depth_output_name,
-            self.rgb_output_name,
-            self.resolution,
-            self.batch_size,
-            use_bounding_box=self.use_bounding_box,
-            bounding_box_min=self.bounding_box_min,
-            bounding_box_max=self.bounding_box_max,
-            refine_mesh_using_initial_aabb_estimate=self.refine_mesh_using_initial_aabb_estimate,
-            refinement_epsilon=self.refinement_epsilon,
-        )
-
-        # possibly
-        # texture the mesh with NeRF and export to a mesh.obj file
-        # and a material and texture file
-        if self.texture_method == "nerf":
-            # load the mesh from the tsdf export
-            mesh = get_mesh_from_filename(
-                str(self.output_dir / "tsdf_mesh.ply"), target_num_faces=self.target_num_faces
-            )
-            CONSOLE.print("Texturing mesh with NeRF")
-            texture_utils.export_textured_mesh(
-                mesh,
-                pipeline,
-                self.output_dir,
-                px_per_uv_triangle=self.px_per_uv_triangle if self.unwrap_method == "custom" else None,
-                unwrap_method=self.unwrap_method,
-                num_pixels_per_side=self.num_pixels_per_side,
-            )
+        pipeline = self._pipeline()
+        tsdf_utils.export_tsdf_mesh(pipeline, self.output_dir, self.downscale_factor, self.depth_output_name, self.rgb_output_name, self.resolution, self.batch_size, use_bounding_box=self.use_bounding_box, bounding_box_min=self.bounding_box_min, bounding_box_max=self.bounding_box_max, refine_mesh_using_initial_aabb_estimate=self.refine_mesh_using_initial_aabb_estimate, refinement_epsilon=self.refinement_epsilon)
+        if self.texture_method == 'nerf':
+            _texture(self, pipeline, self.output_dir / 'tsdf_mesh.ply')
 
 
 @dataclass
 class ExportPoissonMesh(Exporter):
-    """
-    Export a mesh using poisson surface reconstruction.
-    """
-
     num_points: int = 1000000
-    """Number of points to generate. May result in less if outlier removal is used."""
     remove_outliers: bool = True
-    """Remove outliers from the point cloud."""
     reorient_normals: bool = True
-    """Reorient point cloud normals based on view direction."""
-    depth_output_name: str = "depth"
-    """Name of the depth output."""
-    rgb_output_name: str = "rgb"
-    """Name of the RGB output."""
-    normal_method: Literal["open3d", "model_output"] = "model_output"
-    """Method to estimate normals with."""
-    normal_output_name: str = "normals"
-    """Name of the normal output."""
+    depth_output_name: str = 'depth'
+    rgb_output_name: str = 'rgb'
+    normal_method: Literal['open3d', 'model_output'] = 'model_output'
+    normal_output_name: str = 'normals'
     save_point_cloud: bool = False
-    """Whether to save the point cloud."""
     obb_center: Optional[Tuple[float, float, float]] = None
-    """Center of the oriented bounding box."""
     obb_rotation: Optional[Tuple[float, float, float]] = None
-    """Rotation of the oriented bounding box. Expressed as RPY Euler angles in radians"""
     obb_scale: Optional[Tuple[float, float, float]] = None
-    """Scale of the oriented bounding box along each axis."""
     num_rays_per_batch: int = 32768
-    """Number of rays to evaluate per batch. Decrease if you run out of memory."""
-    texture_method: Literal["point_cloud", "nerf"] = "nerf"
-    """Method to texture the mesh with. Either 'point_cloud' or 'nerf'."""
+    texture_method: Literal['point_cloud', 'nerf'] = 'nerf'
     px_per_uv_triangle: int = 4
-    """Number of pixels per UV triangle."""
-    unwrap_method: Literal["xatlas", "custom"] = "xatlas"
-    """The method to use for unwrapping the mesh."""
+    unwrap_method: Literal['xatlas', 'custom'] = 'xatlas'
     num_pixels_per_side: int = 2048
-    """If using xatlas for unwrapping, the pixels per side of the texture image."""
     target_num_faces: Optional[int] = 50000
-    """Target number of faces for the mesh to texture."""
     std_ratio: float = 10.0
-    """Threshold based on STD of the average distances across the point cloud to remove outliers."""
 
     def main(self) -> None:
-        """Export mesh"""
-
-        if not self.output_dir.exists():
-            self.output_dir.mkdir(parents=True)
-
-        _, pipeline, _, _ = eval_setup(self.load_config)
-
-        validate_pipeline(self.normal_method, self.normal_output_name, pipeline)
-
-        # Increase the batchsize to speed up the evaluation.
-        assert isinstance(
-            pipeline.datamanager,
-            (VanillaDataManager, ParallelDataManager),
-        )
-        if isinstance(pipeline.datamanager, VanillaDataManager):
-            assert pipeline.datamanager.train_pixel_sampler is not None
-            pipeline.datamanager.train_pixel_sampler.num_rays_per_batch = self.num_rays_per_batch
-
-        # Whether the normals should be estimated based on the point cloud.
-        estimate_normals = self.normal_method == "open3d"
-        if self.obb_center is not None and self.obb_rotation is not None and self.obb_scale is not None:
-            crop_obb = OrientedBox.from_params(self.obb_center, self.obb_rotation, self.obb_scale)
-        else:
-            crop_obb = None
-
-        pcd = generate_point_cloud(
-            pipeline=pipeline,
-            num_points=self.num_points,
-            remove_outliers=self.remove_outliers,
-            reorient_normals=self.reorient_normals,
-            estimate_normals=estimate_normals,
-            rgb_output_name=self.rgb_output_name,
-            depth_output_name=self.depth_output_name,
-            normal_output_name=self.normal_output_name if self.normal_method == "model_output" else None,
-            crop_obb=crop_obb,
-            std_ratio=self.std_ratio,
-        )
+        pipeline = self._pipeline()
+        cloud = _point_cloud(self, pipeline)
         torch.cuda.empty_cache()
-        CONSOLE.print(f"[bold green]:white_check_mark: Generated {pcd}")
-
+        CONSOLE.print(f'[bold green]:white_check_mark: Generated {cloud}')
         if self.save_point_cloud:
-            CONSOLE.print("Saving Point Cloud...")
-            o3d.io.write_point_cloud(str(self.output_dir / "point_cloud.ply"), pcd)
-            print("\033[A\033[A")
-            CONSOLE.print("[bold green]:white_check_mark: Saving Point Cloud")
-
-        CONSOLE.print("Computing Mesh... this may take a while.")
-        mesh, densities = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pcd, depth=9)
-        vertices_to_remove = densities < np.quantile(densities, 0.1)
-        mesh.remove_vertices_by_mask(vertices_to_remove)
-        print("\033[A\033[A")
-        CONSOLE.print("[bold green]:white_check_mark: Computing Mesh")
-
-        CONSOLE.print("Saving Mesh...")
-        o3d.io.write_triangle_mesh(str(self.output_dir / "poisson_mesh.ply"), mesh)
-        print("\033[A\033[A")
-        CONSOLE.print("[bold green]:white_check_mark: Saving Mesh")
-
-        # This will texture the mesh with NeRF and export to a mesh.obj file
-        # and a material and texture file
-        if self.texture_method == "nerf":
-            # load the mesh from the poisson reconstruction
-            mesh = get_mesh_from_filename(
-                str(self.output_dir / "poisson_mesh.ply"), target_num_faces=self.target_num_faces
-            )
-            CONSOLE.print("Texturing mesh with NeRF")
-            texture_utils.export_textured_mesh(
-                mesh,
-                pipeline,
-                self.output_dir,
-                px_per_uv_triangle=self.px_per_uv_triangle if self.unwrap_method == "custom" else None,
-                unwrap_method=self.unwrap_method,
-                num_pixels_per_side=self.num_pixels_per_side,
-            )
+            CONSOLE.print('Saving Point Cloud...')
+            o3d.io.write_point_cloud(str(self.output_dir / 'point_cloud.ply'), cloud)
+            _done('Saving Point Cloud')
+        CONSOLE.print('Computing Mesh... this may take a while.')
+        mesh, densities = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(cloud, depth=9)
+        mesh.remove_vertices_by_mask(densities < np.quantile(densities, 0.1))
+        _done('Computing Mesh')
+        CONSOLE.print('Saving Mesh...')
+        filename = self.output_dir / 'poisson_mesh.ply'
+        o3d.io.write_triangle_mesh(str(filename), mesh)
+        _done('Saving Mesh')
+        if self.texture_method == 'nerf':
+            _texture(self, pipeline, filename)
 
 
 @dataclass
 class ExportMarchingCubesMesh(Exporter):
-    """Export a mesh using marching cubes."""
-
     isosurface_threshold: float = 0.0
-    """The isosurface threshold for extraction. For SDF based methods the surface is the zero level set."""
     resolution: int = 1024
-    """Marching cube resolution."""
     simplify_mesh: bool = False
-    """Whether to simplify the mesh."""
     bounding_box_min: Tuple[float, float, float] = (-1.0, -1.0, -1.0)
-    """Minimum of the bounding box."""
     bounding_box_max: Tuple[float, float, float] = (1.0, 1.0, 1.0)
-    """Maximum of the bounding box."""
     px_per_uv_triangle: int = 4
-    """Number of pixels per UV triangle."""
-    unwrap_method: Literal["xatlas", "custom"] = "xatlas"
-    """The method to use for unwrapping the mesh."""
+    unwrap_method: Literal['xatlas', 'custom'] = 'xatlas'
     num_pixels_per_side: int = 2048
-    """If using xatlas for unwrapping, the pixels per side of the texture image."""
     target_num_faces: Optional[int] = 50000
-    """Target number of faces for the mesh to texture."""
 
     def main(self) -> None:
-        """Main function."""
-        if not self.output_dir.exists():
-            self.output_dir.mkdir(parents=True)
-
-        _, pipeline, _, _ = eval_setup(self.load_config)
-
-        # TODO: Make this work with Density Field
-        assert hasattr(pipeline.model.config, "sdf_field"), "Model must have an SDF field."
-
-        CONSOLE.print("Extracting mesh with marching cubes... which may take a while")
-
-        assert self.resolution % 512 == 0, f"""resolution must be divisible by 512, got {self.resolution}.
+        pipeline = self._pipeline()
+        assert hasattr(pipeline.model.config, 'sdf_field'), 'Model must have an SDF field.'
+        CONSOLE.print('Extracting mesh with marching cubes... which may take a while')
+        assert self.resolution % 512 == 0, f'''resolution must be divisible by 512, got {self.resolution}.
         This is important because the algorithm uses a multi-resolution approach
-        to evaluate the SDF where the minimum resolution is 512."""
-
-        # Extract mesh using marching cubes for sdf at a multi-scale resolution.
-        multi_res_mesh = generate_mesh_with_multires_marching_cubes(
-            geometry_callable_field=lambda x: cast(SDFField, pipeline.model.field)
-            .forward_geonetwork(x)[:, 0]
-            .contiguous(),
-            resolution=self.resolution,
-            bounding_box_min=self.bounding_box_min,
-            bounding_box_max=self.bounding_box_max,
-            isosurface_threshold=self.isosurface_threshold,
-            coarse_mask=None,
-        )
-        filename = self.output_dir / "sdf_marching_cubes_mesh.ply"
-        multi_res_mesh.export(filename)
-
-        # load the mesh from the marching cubes export
-        mesh = get_mesh_from_filename(str(filename), target_num_faces=self.target_num_faces)
-        CONSOLE.print("Texturing mesh with NeRF...")
-        texture_utils.export_textured_mesh(
-            mesh,
-            pipeline,
-            self.output_dir,
-            px_per_uv_triangle=self.px_per_uv_triangle if self.unwrap_method == "custom" else None,
-            unwrap_method=self.unwrap_method,
-            num_pixels_per_side=self.num_pixels_per_side,
-        )
+        to evaluate the SDF where the minimum resolution is 512.'''
+        mesh = generate_mesh_with_multires_marching_cubes(geometry_callable_field=lambda points: pipeline.model.field.forward_geonetwork(points)[:, 0].contiguous(), resolution=self.resolution, bounding_box_min=self.bounding_box_min, bounding_box_max=self.bounding_box_max, isosurface_threshold=self.isosurface_threshold, coarse_mask=None)
+        filename = self.output_dir / 'sdf_marching_cubes_mesh.ply'
+        mesh.export(filename)
+        _texture(self, pipeline, filename, 'Texturing mesh with NeRF...')
 
 
 @dataclass
 class ExportCameraPoses(Exporter):
-    """
-    Export camera poses to a .json file.
-    """
-
     def main(self) -> None:
-        """Export camera poses"""
-        if not self.output_dir.exists():
-            self.output_dir.mkdir(parents=True)
-
-        _, pipeline, _, _ = eval_setup(self.load_config)
+        pipeline = self._pipeline()
         assert isinstance(pipeline, VanillaPipeline)
-        train_frames, eval_frames = collect_camera_poses(pipeline)
-
-        for file_name, frames in [("transforms_train.json", train_frames), ("transforms_eval.json", eval_frames)]:
-            if len(frames) == 0:
-                CONSOLE.print(f"[bold yellow]No frames found for {file_name}. Skipping.")
+        poses = collect_camera_poses(pipeline)
+        for name, frames in zip(('transforms_train.json', 'transforms_eval.json'), poses):
+            if not len(frames):
+                CONSOLE.print(f'[bold yellow]No frames found for {name}. Skipping.')
                 continue
-
-            output_file_path = os.path.join(self.output_dir, file_name)
-
-            with open(output_file_path, "w", encoding="UTF-8") as f:
-                json.dump(frames, f, indent=4)
-
-            CONSOLE.print(f"[bold green]:white_check_mark: Saved poses to {output_file_path}")
+            destination = self.output_dir / name
+            destination.write_text(json.dumps(frames, indent=4), encoding='UTF-8')
+            CONSOLE.print(f'[bold green]:white_check_mark: Saved poses to {destination}')
 
 
 @dataclass
 class ExportGaussianSplat(Exporter):
-    """
-    Export 3D Gaussian Splatting model to a .ply
-    """
-
-    output_filename: str = "splat.ply"
-    """Name of the output file."""
+    output_filename: str = 'splat.ply'
     obb_center: Optional[Tuple[float, float, float]] = None
-    """Center of the oriented bounding box."""
     obb_rotation: Optional[Tuple[float, float, float]] = None
-    """Rotation of the oriented bounding box. Expressed as RPY Euler angles in radians"""
     obb_scale: Optional[Tuple[float, float, float]] = None
-    """Scale of the oriented bounding box along each axis."""
-    ply_color_mode: Literal["sh_coeffs", "rgb"] = "sh_coeffs"
-    """If "rgb", export colors as red/green/blue fields. Otherwise, export colors as
-    spherical harmonics coefficients."""
+    ply_color_mode: Literal['sh_coeffs', 'rgb'] = 'sh_coeffs'
 
     @staticmethod
-    def write_ply(
-        filename: str,
-        count: int,
-        map_to_tensors: typing.OrderedDict[str, np.ndarray],
-    ):
-        """
-        Writes a PLY file with given vertex properties and a tensor of float or uint8 values in the order specified by the OrderedDict.
-        Note: All float values will be converted to float32 for writing.
-
-        Parameters:
-        filename (str): The name of the file to write.
-        count (int): The number of vertices to write.
-        map_to_tensors (OrderedDict[str, np.ndarray]): An ordered dictionary mapping property names to numpy arrays of float or uint8 values.
-            Each array should be 1-dimensional and of equal length matching 'count'. Arrays should not be empty.
-        """
-
-        # Ensure count matches the length of all tensors
-        if not all(tensor.size == count for tensor in map_to_tensors.values()):
-            raise ValueError("Count does not match the length of all tensors")
-
-        # Type check for numpy arrays of type float or uint8 and non-empty
-        if not all(
-            isinstance(tensor, np.ndarray)
-            and (tensor.dtype.kind == "f" or tensor.dtype == np.uint8)
-            and tensor.size > 0
-            for tensor in map_to_tensors.values()
-        ):
-            raise ValueError("All tensors must be numpy arrays of float or uint8 type and not empty")
-
-        with open(filename, "wb") as ply_file:
-            nerfstudio_version = version("nerfstudio")
-            # Write PLY header
-            ply_file.write(b"ply\n")
-            ply_file.write(b"format binary_little_endian 1.0\n")
-            ply_file.write(f"comment Generated by Nerstudio {nerfstudio_version}\n".encode())
-            ply_file.write(b"comment Vertical Axis: z\n")
-            ply_file.write(f"element vertex {count}\n".encode())
-
-            # Write properties, in order due to OrderedDict
-            for key, tensor in map_to_tensors.items():
-                data_type = "float" if tensor.dtype.kind == "f" else "uchar"
-                ply_file.write(f"property {data_type} {key}\n".encode())
-
-            ply_file.write(b"end_header\n")
-
-            # Write binary data
-            # Note: If this is a performance bottleneck consider using numpy.hstack for efficiency improvement
-            for i in range(count):
-                for tensor in map_to_tensors.values():
-                    value = tensor[i]
-                    if tensor.dtype.kind == "f":
-                        ply_file.write(np.float32(value).tobytes())
-                    elif tensor.dtype == np.uint8:
-                        ply_file.write(value.tobytes())
+    def write_ply(filename: str, count: int, map_to_tensors: typing.OrderedDict[str, np.ndarray]):
+        if any(array.size != count for array in map_to_tensors.values()):
+            raise ValueError('Count does not match the length of all tensors')
+        if any(not isinstance(array, np.ndarray) or not (array.dtype.kind == 'f' or array.dtype == np.uint8) or array.size == 0 for array in map_to_tensors.values()):
+            raise ValueError('All tensors must be numpy arrays of float or uint8 type and not empty')
+        with open(filename, 'wb') as output:
+            header = ['ply', 'format binary_little_endian 1.0', f'comment Generated by Nerstudio {version("nerfstudio")}', 'comment Vertical Axis: z', f'element vertex {count}']
+            types = []
+            for name, array in map_to_tensors.items():
+                floating = array.dtype.kind == 'f'
+                header.append(f'property {"float" if floating else "uchar"} {name}')
+                types.append((name, '<f4' if floating else 'u1'))
+            output.write(('\n'.join(header) + '\nend_header\n').encode())
+            records = np.empty(count, dtype=types)
+            for name, array in map_to_tensors.items():
+                records[name] = array.reshape(-1)
+            output.write(records.tobytes())
 
     def main(self) -> None:
-        if not self.output_dir.exists():
-            self.output_dir.mkdir(parents=True)
-
-        _, pipeline, _, _ = eval_setup(self.load_config, test_mode="inference")
-
-        assert isinstance(pipeline.model, SplatfactoModel)
-
-        model: SplatfactoModel = pipeline.model
-
-        filename = self.output_dir / self.output_filename
-
-        map_to_tensors = OrderedDict()
-
+        pipeline = self._pipeline(test_mode='inference')
+        model = pipeline.model
+        assert isinstance(model, SplatfactoModel)
+        properties = OrderedDict()
         with torch.no_grad():
             positions = model.means.cpu().numpy()
-            count = positions.shape[0]
-            n = count
-            map_to_tensors["x"] = positions[:, 0]
-            map_to_tensors["y"] = positions[:, 1]
-            map_to_tensors["z"] = positions[:, 2]
-            map_to_tensors["nx"] = np.zeros(n, dtype=np.float32)
-            map_to_tensors["ny"] = np.zeros(n, dtype=np.float32)
-            map_to_tensors["nz"] = np.zeros(n, dtype=np.float32)
-
-            if self.ply_color_mode == "rgb":
-                colors = torch.clamp(model.colors.clone(), 0.0, 1.0).data.cpu().numpy()
-                colors = (colors * 255).astype(np.uint8)
-                map_to_tensors["red"] = colors[:, 0]
-                map_to_tensors["green"] = colors[:, 1]
-                map_to_tensors["blue"] = colors[:, 2]
-            elif self.ply_color_mode == "sh_coeffs":
-                shs_0 = model.shs_0.contiguous().cpu().numpy()
-                for i in range(shs_0.shape[1]):
-                    map_to_tensors[f"f_dc_{i}"] = shs_0[:, i, None]
-
+            count = len(positions)
+            for axis, name in enumerate(('x', 'y', 'z')):
+                properties[name] = positions[:, axis]
+            for name in ('nx', 'ny', 'nz'):
+                properties[name] = np.zeros(count, dtype=np.float32)
+            if self.ply_color_mode == 'rgb':
+                rgb = (model.colors.clone().clamp(0, 1).data.cpu().numpy() * 255).astype(np.uint8)
+                for index, name in enumerate(('red', 'green', 'blue')):
+                    properties[name] = rgb[:, index]
+            elif self.ply_color_mode == 'sh_coeffs':
+                dc = model.shs_0.contiguous().cpu().numpy()
+                for index in range(dc.shape[1]):
+                    properties[f'f_dc_{index}'] = dc[:, index, None]
             if model.config.sh_degree > 0:
-                if self.ply_color_mode == "rgb":
-                    CONSOLE.print(
-                        "Warning: model has higher level of spherical harmonics, ignoring them and only export rgb."
-                    )
-                elif self.ply_color_mode == "sh_coeffs":
-                    # transpose(1, 2) was needed to match the sh order in Inria version
-                    shs_rest = model.shs_rest.transpose(1, 2).contiguous().cpu().numpy()
-                    shs_rest = shs_rest.reshape((n, -1))
-                    for i in range(shs_rest.shape[-1]):
-                        map_to_tensors[f"f_rest_{i}"] = shs_rest[:, i, None]
-
-            map_to_tensors["opacity"] = model.opacities.data.cpu().numpy()
-
-            scales = model.scales.data.cpu().numpy()
-            for i in range(3):
-                map_to_tensors[f"scale_{i}"] = scales[:, i, None]
-
-            quats = model.quats.data.cpu().numpy()
-            for i in range(4):
-                map_to_tensors[f"rot_{i}"] = quats[:, i, None]
-
-            if self.obb_center is not None and self.obb_rotation is not None and self.obb_scale is not None:
-                crop_obb = OrientedBox.from_params(self.obb_center, self.obb_rotation, self.obb_scale)
-                assert crop_obb is not None
-                mask = crop_obb.within(torch.from_numpy(positions)).numpy()
-                for k, t in map_to_tensors.items():
-                    map_to_tensors[k] = map_to_tensors[k][mask]
-
-                n = map_to_tensors["x"].shape[0]
-                count = n
-
-        # post optimization, it is possible have NaN/Inf values in some attributes
-        # to ensure the exported ply file has finite values, we enforce finite filters.
-        select = np.ones(n, dtype=bool)
-        for k, t in map_to_tensors.items():
-            n_before = np.sum(select)
-            select = np.logical_and(select, np.isfinite(t).all(axis=-1))
-            n_after = np.sum(select)
-            if n_after < n_before:
-                CONSOLE.print(f"{n_before - n_after} NaN/Inf elements in {k}")
-        nan_count = np.sum(select) - n
-
-        # filter gaussians that have opacities < 1/255, because they are skipped in cuda rasterization
-        low_opacity_gaussians = (map_to_tensors["opacity"]).squeeze(axis=-1) < -5.5373  # logit(1/255)
-        lowopa_count = np.sum(low_opacity_gaussians)
-        select[low_opacity_gaussians] = 0
-
-        if np.sum(select) < n:
-            CONSOLE.print(
-                f"{nan_count} Gaussians have NaN/Inf and {lowopa_count} have low opacity, only export {np.sum(select)}/{n}"
-            )
-            for k, t in map_to_tensors.items():
-                map_to_tensors[k] = map_to_tensors[k][select]
-            count = np.sum(select)
-
-        ExportGaussianSplat.write_ply(str(filename), count, map_to_tensors)
+                if self.ply_color_mode == 'rgb':
+                    CONSOLE.print('Warning: model has higher level of spherical harmonics, ignoring them and only export rgb.')
+                elif self.ply_color_mode == 'sh_coeffs':
+                    sh = model.shs_rest.transpose(1, 2).contiguous().cpu().numpy().reshape(count, -1)
+                    for index in range(sh.shape[1]):
+                        properties[f'f_rest_{index}'] = sh[:, index, None]
+            properties['opacity'] = model.opacities.data.cpu().numpy()
+            for prefix, values, size in [('scale', model.scales, 3), ('rot', model.quats, 4)]:
+                array = values.data.cpu().numpy()
+                for index in range(size):
+                    properties[f'{prefix}_{index}'] = array[:, index, None]
+            box = _crop(self)
+            if box is not None:
+                keep = box.within(torch.from_numpy(positions)).numpy()
+                properties = OrderedDict((name, array[keep]) for name, array in properties.items())
+                count = len(properties['x'])
+        keep = np.ones(count, dtype=bool)
+        for name, array in properties.items():
+            before = keep.sum()
+            keep &= np.isfinite(array).all(axis=-1)
+            removed = before - keep.sum()
+            if removed > 0:
+                CONSOLE.print(f'{removed} NaN/Inf elements in {name}')
+        nan_count = keep.sum() - count
+        low = properties['opacity'].squeeze(axis=-1) < -5.5373
+        keep[low] = False
+        if keep.sum() < count:
+            CONSOLE.print(f'{nan_count} Gaussians have NaN/Inf and {low.sum()} have low opacity, only export {keep.sum()}/{count}')
+            properties = OrderedDict((name, array[keep]) for name, array in properties.items())
+            count = keep.sum()
+        ExportGaussianSplat.write_ply(str(self.output_dir / self.output_filename), count, properties)
 
 
-Commands = tyro.conf.FlagConversionOff[
-    Union[
-        Annotated[ExportPointCloud, tyro.conf.subcommand(name="pointcloud")],
-        Annotated[ExportTSDFMesh, tyro.conf.subcommand(name="tsdf")],
-        Annotated[ExportPoissonMesh, tyro.conf.subcommand(name="poisson")],
-        Annotated[ExportMarchingCubesMesh, tyro.conf.subcommand(name="marching-cubes")],
-        Annotated[ExportCameraPoses, tyro.conf.subcommand(name="cameras")],
-        Annotated[ExportGaussianSplat, tyro.conf.subcommand(name="gaussian-splat")],
-    ]
-]
+Commands = tyro.conf.FlagConversionOff[Union[
+    Annotated[ExportPointCloud, tyro.conf.subcommand(name='pointcloud')],
+    Annotated[ExportTSDFMesh, tyro.conf.subcommand(name='tsdf')],
+    Annotated[ExportPoissonMesh, tyro.conf.subcommand(name='poisson')],
+    Annotated[ExportMarchingCubesMesh, tyro.conf.subcommand(name='marching-cubes')],
+    Annotated[ExportCameraPoses, tyro.conf.subcommand(name='cameras')],
+    Annotated[ExportGaussianSplat, tyro.conf.subcommand(name='gaussian-splat')]]]
 
 
 def entrypoint():
-    """Entrypoint for use with pyproject scripts."""
-    tyro.extras.set_accent_color("bright_yellow")
+    tyro.extras.set_accent_color('bright_yellow')
     tyro.cli(Commands).main()
 
 
-if __name__ == "__main__":
-    entrypoint()
-
-
 def get_parser_fn():
-    """Get the parser function for the sphinx docs."""
-    return tyro.extras.get_parser(Commands)  # noqa
+    return tyro.extras.get_parser(Commands)
+
+
+if __name__ == '__main__':
+    entrypoint()

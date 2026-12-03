@@ -1,3 +1,12 @@
+> [!IMPORTANT]
+> **This repository is a [*nanolized*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`nerfstudio-project/nerfstudio`](https://github.com/nerfstudio-project/nerfstudio/tree/50e0e3c70c775e89333256213363badbf074f29d)** (`50e0e3c7`).
+> **−48.5% rewritten source tokens** (`398,769 → 205,384`; `−63.6%` incl. config `567,135 → 206,370`; Python `47,871 → 21,754` lines, `−54.6%`) · **14 / 14 capabilities kept** (`12` rewritten, `2` kept verbatim) · **28 / 28 frozen behavior checks pass** · **2 / 2 installation checks pass**
+>
+> 👉 **Read [`README_NANO.md`](README_NANO.md)** for full nanolization metrics, verification evidence, training quality comparisons, differences from upstream, and known gaps, or view the **[interactive verification demo](https://nanolize.github.io/nanolize-project-page/results/nerfstudio/)**.
+> The original upstream README is preserved below.
+
+---
+
 <p align="center">
     <!-- community badges -->
     <a href="https://discord.gg/uMbNqcraFc"><img src="https://dcbadge.vercel.app/api/server/uMbNqcraFc?style=plastic"/></a>
@@ -75,10 +84,10 @@ Sponsors of this work includes [Luma AI](https://lumalabs.ai/) and the [BAIR com
     <a href="https://lumalabs.ai/">
         <!-- pypi-strip -->
         <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/_static/imgs/luma_dark.png">
-        <source media="(prefers-color-scheme: light)" srcset="docs/_static/imgs/luma_light.png">
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/nerfstudio-project/nerfstudio/50e0e3c70c775e89333256213363badbf074f29d/docs/_static/imgs/luma_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/nerfstudio-project/nerfstudio/50e0e3c70c775e89333256213363badbf074f29d/docs/_static/imgs/luma_light.png">
         <!-- /pypi-strip -->
-        <img alt="Luma AI" src="docs/_static/imgs/luma_light.png" width="300">
+        <img alt="Luma AI" src="https://raw.githubusercontent.com/nerfstudio-project/nerfstudio/50e0e3c70c775e89333256213363badbf074f29d/docs/_static/imgs/luma_light.png" width="300">
         <!-- pypi-strip -->
         </picture>
         <!-- /pypi-strip -->
@@ -86,10 +95,10 @@ Sponsors of this work includes [Luma AI](https://lumalabs.ai/) and the [BAIR com
     <a href="https://bcommons.berkeley.edu/home">
         <!-- pypi-strip -->
         <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/_static/imgs/bair_dark.png">
-        <source media="(prefers-color-scheme: light)" srcset="docs/_static/imgs/bair_light.png">
+        <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/nerfstudio-project/nerfstudio/50e0e3c70c775e89333256213363badbf074f29d/docs/_static/imgs/bair_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/nerfstudio-project/nerfstudio/50e0e3c70c775e89333256213363badbf074f29d/docs/_static/imgs/bair_light.png">
         <!-- /pypi-strip -->
-        <img alt="BAIR" src="docs/_static/imgs/bair_light.png" width="300">
+        <img alt="BAIR" src="https://raw.githubusercontent.com/nerfstudio-project/nerfstudio/50e0e3c70c775e89333256213363badbf074f29d/docs/_static/imgs/bair_light.png" width="300">
         <!-- pypi-strip -->
         </picture>
         <!-- /pypi-strip -->

@@ -1,17 +1,3 @@
-# Copyright 2022 the Regents of the University of California, Nerfstudio Team and contributors. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -22,7 +8,6 @@ import numpy as np
 import torch
 from jaxtyping import Float
 from torch import nn
-
 from nerfstudio.cameras.cameras import Cameras, CameraType
 from nerfstudio.data.scene_box import SceneBox
 from nerfstudio.models.base_model import Model
@@ -30,133 +15,72 @@ from nerfstudio.models.base_model import Model
 
 @dataclass
 class CameraState:
-    """A dataclass for storing the camera state."""
-
     fov: float
-    """The field of view of the camera."""
     aspect: float
-    """The aspect ratio of the image. """
     c2w: Float[torch.Tensor, "3 4"]
-    """The camera matrix."""
     camera_type: Literal[CameraType.PERSPECTIVE, CameraType.EQUIRECTANGULAR, CameraType.FISHEYE]
-    """Type of camera to render."""
     time: float = 0.0
-    """The rendering time of the camera state."""
     idx: int = 0
-    """The index of the current camera."""
 
 
-def get_camera(
-    camera_state: CameraState, image_height: int, image_width: Optional[Union[int, float]] = None
-) -> Cameras:
-    """Returns the camera intrinsics matrix and the camera to world homogeneous matrix.
-
-    Args:
-        camera_state: the camera state
-        image_size: the size of the image (height, width)
-    """
-    # intrinsics
-    fov = camera_state.fov
-    aspect = camera_state.aspect
-    if image_width is None:
-        image_width = aspect * image_height
-    pp_w = image_width / 2.0
-    pp_h = image_height / 2.0
-    focal_length = pp_h / np.tan(fov / 2.0)
-    intrinsics_matrix = torch.tensor([[focal_length, 0, pp_w], [0, focal_length, pp_h], [0, 0, 1]], dtype=torch.float32)
-
-    if camera_state.camera_type is CameraType.EQUIRECTANGULAR:
-        fx = float(image_width / 2)
-        fy = float(image_height)
-    else:
-        fx = intrinsics_matrix[0, 0]
-        fy = intrinsics_matrix[1, 1]
-
-    camera = Cameras(
-        fx=fx,
-        fy=fy,
-        cx=pp_w,
-        cy=pp_h,
+def get_camera(camera_state: CameraState, image_height: int, image_width: Optional[Union[int, float]] = None) -> Cameras:
+    width = camera_state.aspect * image_height if image_width is None else image_width
+    focal = torch.tensor(image_height / (2 * np.tan(camera_state.fov / 2)), dtype=torch.float32)
+    panoramic = camera_state.camera_type is CameraType.EQUIRECTANGULAR
+    return Cameras(
+        camera_to_worlds=camera_state.c2w.float().unsqueeze(0),
+        fx=float(width / 2) if panoramic else focal,
+        fy=float(image_height) if panoramic else focal,
+        cx=width / 2, cy=image_height / 2,
         camera_type=camera_state.camera_type,
-        camera_to_worlds=camera_state.c2w.to(torch.float32)[None, ...],
         times=torch.tensor([camera_state.time], dtype=torch.float32),
         metadata={"cam_idx": camera_state.idx},
     )
-    return camera
 
 
-def update_render_aabb(
-    crop_viewport: bool, crop_min: Tuple[float, float, float], crop_max: Tuple[float, float, float], model: Model
-):
-    """
-    update the render aabb box for the viewer:
-
-    Args:
-        crop_viewport: whether to crop the viewport
-        crop_min: min of the crop box
-        crop_max: max of the crop box
-        model: the model to render
-    """
-
-    if crop_viewport:
-        crop_min_tensor = torch.tensor(crop_min, dtype=torch.float32)
-        crop_max_tensor = torch.tensor(crop_max, dtype=torch.float32)
-
-        if isinstance(model.render_aabb, SceneBox):
-            model.render_aabb.aabb[0] = crop_min_tensor
-            model.render_aabb.aabb[1] = crop_max_tensor
-        else:
-            model.render_aabb = SceneBox(aabb=torch.stack([crop_min_tensor, crop_max_tensor], dim=0))
-    else:
+def update_render_aabb(crop_viewport: bool, crop_min: Tuple[float, float, float], crop_max: Tuple[float, float, float], model: Model):
+    if not crop_viewport:
         model.render_aabb = None
+        return
+    bounds = torch.tensor((crop_min, crop_max), dtype=torch.float32)
+    if isinstance(model.render_aabb, SceneBox):
+        model.render_aabb.aabb[:] = bounds
+    else:
+        model.render_aabb = SceneBox(aabb=bounds)
 
 
-def parse_object(
-    obj: Any,
-    type_check: Type[Any],
-    tree_stub: str,
-) -> List[Tuple[str, Any]]:
-    """
-    obj: the object to parse
-    type_check: recursively adds instances of this type to the output
-    tree_stub: the path down the object tree to this object
+def parse_object(obj: Any, type_check: Type[Any], tree_stub: str) -> List[Tuple[str, Any]]:
+    found = []
 
-    Returns:
-        a list of (path/to/object, obj), which represents the path down the object tree
-        along with the object itself
-    """
-
-    def add(ret: List[Tuple[str, Any]], ts: str, v: Any):
-        """
-        helper that adds to ret, and if v exists already keeps the tree stub with
-        the shortest path
-        """
-        for i, (t, o) in enumerate(ret):
-            if o == v:
-                if len(t.split("/")) > len(ts.split("/")):
-                    ret[i] = (ts, v)
-                return
-        ret.append((ts, v))
-
-    if not hasattr(obj, "__dict__"):
-        return []
-    ret = []
-    # get a list of the properties of the object, sorted by whether things are instances of type_check
-    # we skip cached properties, which can be expensive to call `getattr()` on!
-    obj_props = [(k, getattr(obj, k)) for k in dir(obj) if not isinstance(getattr(type(obj), k, None), cached_property)]
-    for k, v in obj_props:
-        if k[0] == "_":
-            continue
-        new_tree_stub = f"{tree_stub}/{k}"
-        if isinstance(v, type_check):
-            add(ret, new_tree_stub, v)
-        elif isinstance(v, nn.Module):
-            if v is obj:
-                # some nn.Modules might contain infinite references, e.g. consider foo = nn.Module(), foo.bar = foo
-                # to stop infinite recursion, we skip such attributes
+    def walk(current, prefix, ancestors):
+        if not hasattr(current, "__dict__"):
+            return
+        # Avoid evaluating cached properties, including model properties that allocate GPU memory.
+        attributes = [(name, getattr(current, name)) for name in dir(current)
+                      if not isinstance(getattr(type(current), name, None), cached_property)]
+        for name, value in attributes:
+            if name.startswith("_"):
                 continue
-            lower_rets = parse_object(v, type_check, new_tree_stub)
-            # check that the values aren't already in the tree
-            for ts, o in lower_rets:
-                add(ret, ts, o)
-    return ret
+            path = prefix + "/" + name
+            if isinstance(value, type_check):
+                for index, (old_path, old_value) in enumerate(found):
+                    if old_value == value:
+                        if path.count("/") < old_path.count("/"):
+                            found[index] = (path, value)
+                        break
+                else:
+                    found.append((path, value))
+            elif isinstance(value, nn.Module) and id(value) not in ancestors:
+                walk(value, path, ancestors | {id(value)})
+
+    walk(obj, tree_stub, {id(obj)})
+    return found
+
+
+def client_camera_state(client, scale):
+    import viser.transforms as transforms
+    rotation = transforms.SO3(client.camera.wxyz) @ transforms.SO3.from_x_radians(np.pi)
+    matrix = torch.empty((3, 4), dtype=torch.float64)
+    matrix[:, :3] = torch.as_tensor(rotation.as_matrix())
+    matrix[:, 3] = torch.as_tensor(client.camera.position, dtype=torch.float64) / scale
+    return CameraState(client.camera.fov, client.camera.aspect, matrix, CameraType.PERSPECTIVE)
