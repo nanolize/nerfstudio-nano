@@ -13,7 +13,7 @@
 
 A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`nerfstudio-project/nerfstudio`](https://github.com/nerfstudio-project/nerfstudio/tree/50e0e3c70c775e89333256213363badbf074f29d) at commit `50e0e3c7` — **48.5% fewer rewritten source tokens** (`398,769 → 205,384`; **−63.6%** including configuration `567,135 → 206,370`; non-test Python lines cut **−54.6%** from `47,871 → 21,754`), keeping all **14 / 14 capabilities** (`12` rewritten, `2` kept verbatim), passing all **28 / 28 frozen behavior check groups** and **2 / 2 installation checks**.
 
-> The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff HEAD~1 HEAD`.
+> The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff 872eeb7a 35741500` (the upstream snapshot and the rewrite, the first two commits of this repository).
 
 ---
 
@@ -84,11 +84,11 @@ Measured across source and configuration files (excluding tests; tiktoken `cl100
 | **Installation checks** | **2 / 2 pass** | Package builds, installs, and imports cleanly |
 | **Performance criteria** | Not measured | Run executed with `performance=off` |
 
-### 3.2 Companion Project Demo Reference (Training Quality on NeRF Synthetic Lego)
+### 3.2 Project-Page Demo Reference (Training Quality on NeRF Synthetic Lego)
 
-The interactive project-page demo at [nanolize.github.io/nanolize-project-page/results/nerfstudio/](https://nanolize.github.io/nanolize-project-page/results/nerfstudio/) evaluates end-to-end training equivalence on the NeRF Synthetic Lego scene (`200×200`, 100 training views, 8 held-out views, single NVIDIA RTX PRO 6000 Blackwell, `seed=42`) against the companion prior run on the same base commit `50e0e3c7`:
-- **Splatfacto (1,000 steps)**: `26.73 dB → 26.90 dB` held-out PSNR (`SSIM 0.9188 → 0.9180`, `28.7 s → 29.2 s`).
-- **Vanilla NeRF (1,000 / 10,000 steps)**: `19.48 → 19.38 dB` at 1k steps; `26.46 → 26.50 dB` at 10k steps (`SSIM 0.9115 → 0.9136`, `+247.1 s → +244.5 s`).
+The interactive project-page demo at [nanolize.github.io/nanolize-project-page/results/nerfstudio/](https://nanolize.github.io/nanolize-project-page/results/nerfstudio/) evaluates end-to-end training of the code of this repository against the original at base commit `50e0e3c7` on the NeRF Synthetic Lego scene (`200×200`, 100 training views, 8 held-out views, single NVIDIA H100, `seed=42`), after delivery:
+- **Splatfacto (1,000 steps)**: `26.92 dB → 26.97 dB` held-out PSNR (`SSIM 0.9201 → 0.9212`, `38.3 s → 36.3 s`).
+- **Vanilla NeRF (1,000 / 10,000 steps)**: `19.24 → 19.21 dB` at 1k steps; `26.62 → 26.86 dB` at 10k steps (`SSIM 0.9160 → 0.9162`, `+252.9 s → +252.0 s`).
 - This repository specifically archives the `2026-12-02` run (`candidate 13`, `−48.5%` source tokens, `28 / 28` checks, `$68.69`, `3h 20min`).
 
 ---
@@ -156,7 +156,7 @@ python -m pytest tests
 - **Consolidated & factored modules**: `205 → 189` non-test Python files (`47,871 → 21,754` lines, `−54.6%`), introducing shared internal helpers (`nerfstudio/models/_common.py`, `nerfstudio/plugins/_discovery.py`, `nerfstudio/process_data/capture_io.py`) to eliminate duplication across models, plugin discovery, and data capture I/O.
 - **Non-functional repo files trimmed**: `.devcontainer/`, `.dockerignore`, `.gitattributes`, `.pre-commit-config.yaml`, `.vscode/`, `Dockerfile`, `pixi.lock`, and `pixi.toml` were removed during nanolization.
 - **Preserved documentation**: Upstream [`README.md`](README.md) is kept at the repository root with a top notice linking here (with sponsor logo paths pointed at commit `50e0e3c7`), and [`LICENSE`](LICENSE) is preserved verbatim.
-- **Inspecting exact changes**: Commit 1 (`HEAD~1`) is the unmodified upstream snapshot at `50e0e3c7`; Commit 2 (`HEAD`) applies the nanolized rewrite (`a43ad7bc`) and documentation.
+- **Inspecting exact changes**: Commit 1 (`872eeb7a`) is the unmodified upstream snapshot at `50e0e3c7`; Commit 2 (`35741500`) applies the nanolized rewrite (`a43ad7bc`) and documentation. Later commits change this document only.
 
 ---
 
