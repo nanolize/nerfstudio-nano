@@ -4,14 +4,14 @@
 
 # nerfstudio-nano
 
-[![nanolized by nanolize](https://img.shields.io/badge/nanolized_by-nanolize-76B900?style=flat&labelColor=050607)](https://nanolize.github.io/nanolize-project-page/)
+[![nanolized by nanolize](https://img.shields.io/badge/nanolized_by-nanolize-76B900?style=flat&labelColor=050607)](https://nvlabs.github.io/nanolize/)
 [![Upstream](https://img.shields.io/badge/upstream-nerfstudio--project%2Fnerfstudio%4050e0e3c7-050607?style=flat&labelColor=16181B)](https://github.com/nerfstudio-project/nerfstudio/tree/50e0e3c70c775e89333256213363badbf074f29d)
 [![Rewritten Tokens](https://img.shields.io/badge/rewritten_tokens-%E2%88%9248.5%25-76B900?style=flat&labelColor=050607)](#2-size--scope-breakdown)
 [![Behavior Checks](https://img.shields.io/badge/behavior_checks-28%2F28_pass-76B900?style=flat&labelColor=050607)](#3-verification--benchmarks)
 [![License](https://img.shields.io/badge/license-Apache--2.0-4C7614?style=flat&labelColor=050607)](LICENSE)
-[![Verification Demo](https://img.shields.io/badge/demo-verification_report-76B900?style=flat&labelColor=050607)](https://nanolize.github.io/nanolize-project-page/results/nerfstudio/)
+[![Verification Demo](https://img.shields.io/badge/demo-verification_report-76B900?style=flat&labelColor=050607)](https://nvlabs.github.io/nanolize/results/nerfstudio/)
 
-A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`nerfstudio-project/nerfstudio`](https://github.com/nerfstudio-project/nerfstudio/tree/50e0e3c70c775e89333256213363badbf074f29d) at commit `50e0e3c7` — **48.5% fewer rewritten source tokens** (`398,769 → 205,384`; **−63.6%** including configuration `567,135 → 206,370`; non-test Python lines cut **−54.6%** from `47,871 → 21,754`), keeping all **14 / 14 capabilities** (`12` rewritten, `2` kept verbatim), passing all **28 / 28 frozen behavior check groups** and **2 / 2 installation checks**.
+A [*nanolize*](https://nvlabs.github.io/nanolize/) rewrite of [`nerfstudio-project/nerfstudio`](https://github.com/nerfstudio-project/nerfstudio/tree/50e0e3c70c775e89333256213363badbf074f29d) at commit `50e0e3c7` — **48.5% fewer rewritten source tokens** (`398,769 → 205,384`; **−63.6%** including configuration `567,135 → 206,370`; non-test Python lines cut **−54.6%** from `47,871 → 21,754`), keeping all **14 / 14 capabilities** (`12` rewritten, `2` kept verbatim), passing all **28 / 28 frozen behavior check groups** and **2 / 2 installation checks**.
 
 > The original upstream README is preserved in [`README.md`](README.md). To inspect the exact rewrite diff against the upstream snapshot, run `git diff 872eeb7a 35741500` (the upstream snapshot and the rewrite, the first two commits of this repository).
 
@@ -33,8 +33,8 @@ A [*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`n
 | **Installation Checks** | **2 / 2 passed** (build, install, import) |
 | **Performance Criteria** | Not measured during run (`performance=off`) |
 | **Run Status** | `succeeded` (`candidate 13`, delivery `a43ad7bc`, `budget_status: met`; see [Section 4](#4-verification-scope--known-gaps)) |
-| **Harness & Agent** | *nanolize* (`c305e2e2`, `job f0a90729`) · GPT-6 Astra (`effort=high`, `scope=all`, `parallel=on`, `pair=off`, `performance=off`) · `$68.69` · `3h 20min` · `2026-12-02` |
-| **Interactive Demo** | [nanolize.github.io/nanolize-project-page/results/nerfstudio/](https://nanolize.github.io/nanolize-project-page/results/nerfstudio/) |
+| **Harness & Agent** | *nanolize* (`c305e2e2`, `job f0a90729`) · GPT-6.2 Astra (`effort=high`, `scope=all`, `parallel=on`, `pair=off`, `performance=off`) · `$68.69` · `3h 20min` · `2026-12-02` |
+| **Interactive Demo** | [nvlabs.github.io/nanolize/results/nerfstudio/](https://nvlabs.github.io/nanolize/results/nerfstudio/) |
 
 ---
 
@@ -86,7 +86,7 @@ Measured across source and configuration files (excluding tests; tiktoken `cl100
 
 ### 3.2 Project-Page Demo Reference (Training Quality on NeRF Synthetic Lego)
 
-The interactive project-page demo at [nanolize.github.io/nanolize-project-page/results/nerfstudio/](https://nanolize.github.io/nanolize-project-page/results/nerfstudio/) evaluates end-to-end training of the code of this repository against the original at base commit `50e0e3c7` on the NeRF Synthetic Lego scene (`200×200`, 100 training views, 8 held-out views, single NVIDIA H100, `seed=42`), after delivery:
+The interactive project-page demo at [nvlabs.github.io/nanolize/results/nerfstudio/](https://nvlabs.github.io/nanolize/results/nerfstudio/) evaluates end-to-end training of the code of this repository against the original at base commit `50e0e3c7` on the NeRF Synthetic Lego scene (`200×200`, 100 training views, 8 held-out views, single NVIDIA H100, `seed=42`), after delivery:
 - **Splatfacto (1,000 steps)**: `26.92 dB → 26.97 dB` held-out PSNR (`SSIM 0.9201 → 0.9212`, `38.3 s → 36.3 s`).
 - **Vanilla NeRF (1,000 / 10,000 steps)**: `19.24 → 19.21 dB` at 1k steps; `26.62 → 26.86 dB` at 10k steps (`SSIM 0.9160 → 0.9162`, `+252.9 s → +252.0 s`).
 - This repository specifically archives the `2026-12-02` run (`candidate 13`, `−48.5%` source tokens, `28 / 28` checks, `$68.69`, `3h 20min`).
@@ -162,9 +162,9 @@ python -m pytest tests
 
 ## 7. About *nanolize*, License & Citation
 
-[*nanolize*](https://nanolize.github.io/nanolize-project-page/) rewrites a repository from scratch into a nano one — cutting code tokens while preserving selected behaviors under frozen verification.
+[*nanolize*](https://nvlabs.github.io/nanolize/) rewrites a repository from scratch into a nano one — cutting code tokens while preserving selected behaviors under frozen verification.
 
-- **Project Page**: [nanolize.github.io/nanolize-project-page/](https://nanolize.github.io/nanolize-project-page/)
+- **Project Page**: [nvlabs.github.io/nanolize/](https://nvlabs.github.io/nanolize/)
 - **Documentation**: [ggeeyyi.github.io/nanolize-docs/](https://ggeeyyi.github.io/nanolize-docs/)
 - **Organization**: [github.com/nanolize](https://github.com/nanolize)
 

@@ -1,8 +1,8 @@
 > [!IMPORTANT]
-> **This repository is a [*nanolized*](https://nanolize.github.io/nanolize-project-page/) rewrite of [`nerfstudio-project/nerfstudio`](https://github.com/nerfstudio-project/nerfstudio/tree/50e0e3c70c775e89333256213363badbf074f29d)** (`50e0e3c7`).
+> **This repository is a [*nanolized*](https://nvlabs.github.io/nanolize/) rewrite of [`nerfstudio-project/nerfstudio`](https://github.com/nerfstudio-project/nerfstudio/tree/50e0e3c70c775e89333256213363badbf074f29d)** (`50e0e3c7`).
 > **−48.5% rewritten source tokens** (`398,769 → 205,384`; `−63.6%` incl. config `567,135 → 206,370`; Python `47,871 → 21,754` lines, `−54.6%`) · **14 / 14 capabilities kept** (`12` rewritten, `2` kept verbatim) · **28 / 28 frozen behavior checks pass** · **2 / 2 installation checks pass**
 >
-> 👉 **Read [`README_NANO.md`](README_NANO.md)** for full nanolization metrics, verification evidence, training quality comparisons, differences from upstream, and known gaps, or view the **[interactive verification demo](https://nanolize.github.io/nanolize-project-page/results/nerfstudio/)**.
+> 👉 **Read [`README_NANO.md`](README_NANO.md)** for full nanolization metrics, verification evidence, training quality comparisons, differences from upstream, and known gaps, or view the **[interactive verification demo](https://nvlabs.github.io/nanolize/results/nerfstudio/)**.
 > The original upstream README is preserved below.
 
 ---
